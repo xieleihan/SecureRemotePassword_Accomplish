@@ -1,0 +1,35 @@
+{
+  "name": "srp-test",
+  "version": "1.0.0",
+  "description": "srp测试",
+  "scripts": {
+    "test": "jest",
+    "test:watch": "jest --watch",
+    "test:coverage": "jest --coverage"
+  },
+  "devDependencies": {
+    "@peculiar/webcrypto": "^1.5.0",
+    "@types/jest": "^29.5.5",
+    "jest": "^29.7.0",
+    "jest-environment-jsdom": "^29.7.0",
+    "text-encoding": "^0.7.0",
+    "ts-jest": "^29.1.1",
+    "typescript": "^5.2.2",
+    "whatwg-url": "^15.1.0"
+  },
+  "jest": {
+    "preset": "ts-jest",
+    "testEnvironment": "jsdom",
+    "testMatch": [
+      "**/*.test.ts"
+    ],
+    "setupFilesAfterEnv": [
+      "<rootDir>/jest.setup.js"
+    ],
+    "collectCoverageFrom": [
+      "**/*.ts",
+      "!**/*.test.ts",
+      "!node_modules/**"
+    ]
+  }
+}
