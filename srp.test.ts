@@ -7,7 +7,103 @@ import {
     verifyM2
 } from './LogninChallengeResponse';
 
-async function mockServerLogin(salt: string, verifier: string, A: string) {
+interface StoredReplayProtection{
+    timestamp: number;
+    nonce: string;
+    expiresAt: number;
+    username: string;
+    createdAt: number;
+}
+
+class MockServerDatabase{
+    private usedReplayProtections: Map<string, StoredReplayProtection> = new Map();
+    private readonly REPLAY_WINDOW = 5 * 60 * 1000; // 5分钟
+
+    /**
+     * 验证防重放保护数据
+     */
+    verifyAndStoreReplayProtection(
+        username: string,
+        protection: { timestamp: number; nonce: string; expiresAt: number }
+    ): { valid: boolean; reason?: string } {
+        const now = Date.now();
+
+        // 检查时间戳是否过期
+        if (now > protection.expiresAt) {
+            return { valid: false, reason: '时间戳已过期' };
+        }
+
+        // 检查时间戳是否在合理范围内（不能太早）
+        if (now - protection.timestamp > this.REPLAY_WINDOW) {
+            return { valid: false, reason: '时间戳超出时间窗口' };
+        }
+
+        // 检查时间戳不能是未来时间（允许5秒时钟偏差）
+        if (protection.timestamp - now > 5000) {
+            return { valid: false, reason: '时间戳来自未来' };
+        }
+
+        // 检查 nonce 是否已被使用
+        const key = `${username}:${protection.nonce}`;
+        if (this.usedReplayProtections.has(key)) {
+            return { valid: false, reason: 'nonce 已被使用，可能是重放攻击' };
+        }
+
+        // 存储该防重放保护数据
+        this.usedReplayProtections.set(key, {
+            timestamp: protection.timestamp,
+            nonce: protection.nonce,
+            expiresAt: protection.expiresAt,
+            username,
+            createdAt: now
+        });
+
+        // 清理过期数据
+        this.cleanupExpiredProtections();
+
+        return { valid: true };
+    }
+
+    /**
+     * 清理过期的防重放保护数据
+     */
+    private cleanupExpiredProtections(): void {
+        const now = Date.now();
+        const expiredKeys: string[] = [];
+
+        this.usedReplayProtections.forEach((value, key) => {
+            if (now > value.expiresAt) {
+                expiredKeys.push(key);
+            }
+        });
+
+        expiredKeys.forEach(key => this.usedReplayProtections.delete(key));
+    }
+
+    /**
+     * 重置数据库（仅用于测试）
+     */
+    reset(): void {
+        this.usedReplayProtections.clear();
+    }
+
+    /**
+     * 获取已存储的防重放保护数据数量（仅用于调试）
+     */
+    getStoredCount(): number {
+        return this.usedReplayProtections.size;
+    }
+}
+
+const mockDatabase = new MockServerDatabase();
+
+async function mockServerLogin(salt: string, verifier: string, A: string, replayProtection: { timestamp: number; nonce: string; expiresAt: number }) {
+    // 服务端计算 M1（用于验证客户端）
+    const username = 'testuser';
+    const replayCheck = mockDatabase.verifyAndStoreReplayProtection(username, replayProtection);
+    if (!replayCheck.valid) {
+        throw new Error(`重放攻击检测：${replayCheck.reason}`);
+    }
     const N = BigInt('0x' + 'EEAF0AB9ADB38DD69C33F80AFA8FC5E86072618775FF3C0B9EA2314C9C256576D674DF7496EA81D3383B4813D692C6E0E0D5D8E250B98BE48E495C1D6089DAD15DC7D7B46154D6B6CE8EF4AD69B15D4982559B297BCF1885C529F566660E57EC68EDBC3C05726CC02FD4CBF4976EAA9AFD5138FE8376435B9FC61D2FC0EB06E3');
     const g = 2n;
 
@@ -57,8 +153,7 @@ async function mockServerLogin(salt: string, verifier: string, A: string) {
     const KHash = await sha512(SBytes);
     const K = Array.from(KHash).map(b => b.toString(16).padStart(2, '0')).join('');
 
-    // 服务端计算 M1（用于验证客户端）
-    const username = 'testuser';
+    
     const encoder = new TextEncoder();
     const IBytes = encoder.encode(username);
     const H_I = await sha512(IBytes);
@@ -113,15 +208,15 @@ describe('SRP Protocol Integration Test', () => {
 
     test('完整注册 → 登录流程应成功', async () => {
         // 注册阶段：生成 salt 和 verifier 发给后端
-        const { salt, verifier } = await returnVerifierAndSalt(password);
-        console.log("注册阶段 - 盐:", salt, "验证器:", verifier);
+        const { salt, verifier,replayProtection } = await returnVerifierAndSalt(password);
+        console.log("注册阶段 - 盐:", salt, "验证器:", verifier,"防重放保护:",replayProtection);
 
         // 生成随机的客户端临时密钥 a 和 A
         const { a, A } = await generateClientEphemeral();
         console.log("客户端临时私钥 a:", a, "临时公钥 A:", A);
 
         // 服务端响应了
-        const server = await mockServerLogin(salt, verifier, A);
+        const server = await mockServerLogin(salt, verifier, A,replayProtection);
         console.log("服务端响应:", server);
 
         // 计算会话密钥还有M1
@@ -138,4 +233,64 @@ describe('SRP Protocol Integration Test', () => {
 
         expect(isValidM2).toBe(true);
     }, 20000); // 增加超时，因涉及大量 crypto 计算
+
+    test('重放同一请求应该被检测到', async () => {
+        // 注册阶段
+        const { salt, verifier, replayProtection } = await returnVerifierAndSalt(password);
+        const { a, A } = await generateClientEphemeral();
+
+        // 第一次登录请求应该成功
+        const server1 = await mockServerLogin(salt, verifier, A, replayProtection);
+        expect(server1).toBeDefined();
+
+        // 第二次使用相同的防重放保护数据应该被拒绝
+        await expect(
+            mockServerLogin(salt, verifier, A, replayProtection)
+        ).rejects.toThrow('重放攻击检测');
+    }, 20000);
+
+    test('使用过期的时间戳应该被拒绝', async () => {
+        const { salt, verifier, replayProtection } = await returnVerifierAndSalt(password);
+        const { a, A } = await generateClientEphemeral();
+
+        // 伪造过期的防重放保护数据
+        const expiredProtection = {
+            timestamp: Date.now() - 10 * 60 * 1000, // 10分钟前
+            nonce: replayProtection.nonce,
+            expiresAt: Date.now() - 5 * 60 * 1000 // 5分钟前过期
+        };
+
+        await expect(
+            mockServerLogin(salt, verifier, A, expiredProtection)
+        ).rejects.toThrow('重放攻击检测');
+    }, 20000);
+
+    test('使用未来时间戳应该被拒绝', async () => {
+        const { salt, verifier, replayProtection } = await returnVerifierAndSalt(password);
+        const { a, A } = await generateClientEphemeral();
+
+        // 伪造未来的防重放保护数据
+        const futureProtection = {
+            timestamp: Date.now() + 10 * 1000, // 10秒后
+            nonce: replayProtection.nonce,
+            expiresAt: Date.now() + 5 * 60 * 1000
+        };
+
+        await expect(
+            mockServerLogin(salt, verifier, A, futureProtection)
+        ).rejects.toThrow('重放攻击检测');
+    }, 20000);
+
+    test('同一用户的不同nonce应该都被接受', async () => {
+        const { salt, verifier: verifier1, replayProtection: protection1 } = await returnVerifierAndSalt(password);
+        const { verifier: verifier2, replayProtection: protection2 } = await returnVerifierAndSalt(password);
+        const { a, A } = await generateClientEphemeral();
+
+        // 两个不同的防重放保护数据应该都被接受
+        const server1 = await mockServerLogin(salt, verifier1, A, protection1);
+        expect(server1).toBeDefined();
+
+        const server2 = await mockServerLogin(salt, verifier2, A, protection2);
+        expect(server2).toBeDefined();
+    }, 20000);
 });

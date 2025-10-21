@@ -1,4 +1,5 @@
 import { getWorkerPool, destroyWorkerPool } from './cryptoWorkerPool';
+import { generateReplayProtection, ReplayProtection } from './utils/antiReplay';
 
 /**
  * 挑战应答机制 --前端传输密码给后端时使用(注册阶段)
@@ -8,7 +9,8 @@ import { getWorkerPool, destroyWorkerPool } from './cryptoWorkerPool';
  * 2. 用户输入密码后，前端将密码与盐值结合，使用SHA-512算法进行哈希处理，生成哈希值。x = H(s, P)（哈希盐 + 密码）
  * 3. 计算验证器v = g^x mod N，其中x为哈希值，g和N为预定义的大素数和生成元。
  * 4. 将salt和verifier,I(用户名等可以识别用户的就行)发送给后端进行存储。
- * 注意：模幂运算在Web Worker中执行，避免阻塞主线程
+ * 5. 前端还会生成防重放保护数据（时间戳和nonce），并与salt和verifier一起发送给后端，防止重放攻击。
+ * 注意：模幂运算在Web Worker中执行，避免主线程数据泄漏
  */
 
 const RFC5054_N_HEX = 'EEAF0AB9ADB38DD69C33F80AFA8FC5E86072618775FF3C0B9EA2314C9C256576D674DF7496EA81D3383B4813D692C6E0E0D5D8E250B98BE48E495C1D6089DAD15DC7D7B46154D6B6CE8EF4AD69B15D4982559B297BCF1885C529F566660E57EC68EDBC3C05726CC02FD4CBF4976EAA9AFD5138FE8376435B9FC61D2FC0EB06E3';
@@ -109,14 +111,15 @@ async function modPow(base: bigint, exponent: bigint, modulus: bigint): Promise<
  * @param password 用户密码 
  * @returns 盐和验证器
  */
-async function returnVerifierAndSalt(password: string): Promise<{ salt: string, verifier: string }> {
+async function returnVerifierAndSalt(password: string): Promise<{ salt: string, verifier: string,replayProtection: ReplayProtection }> {
     const salt = generateSalt(16); // 16字节盐
 
     const xHex = await computeHashedPassword(salt, password);
     const verifier = await computerVerifier(xHex);
+    const replayProtection = generateReplayProtection();
 
     // s和v 发给服务器
-    return { salt, verifier };
+    return { salt, verifier,replayProtection };
 }
 
 export {
