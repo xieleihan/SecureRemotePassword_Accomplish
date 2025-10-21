@@ -16,20 +16,5 @@
     "ts-jest": "^29.1.1",
     "typescript": "^5.2.2",
     "whatwg-url": "^15.1.0"
-  },
-  "jest": {
-    "preset": "ts-jest",
-    "testEnvironment": "jsdom",
-    "testMatch": [
-      "**/*.test.ts"
-    ],
-    "setupFilesAfterEnv": [
-      "<rootDir>/jest.setup.js"
-    ],
-    "collectCoverageFrom": [
-      "**/*.ts",
-      "!**/*.test.ts",
-      "!node_modules/**"
-    ]
   }
 }

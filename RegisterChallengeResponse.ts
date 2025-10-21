@@ -1,3 +1,5 @@
+import { getWorkerPool, destroyWorkerPool } from './cryptoWorkerPool';
+
 /**
  * 挑战应答机制 --前端传输密码给后端时使用(注册阶段)
  * 安全性：使用SHA-512哈希算法对密码进行哈希处理，结合随机生成的盐值，增加密码的复杂度，防止彩虹表攻击。
@@ -6,11 +8,10 @@
  * 2. 用户输入密码后，前端将密码与盐值结合，使用SHA-512算法进行哈希处理，生成哈希值。x = H(s, P)（哈希盐 + 密码）
  * 3. 计算验证器v = g^x mod N，其中x为哈希值，g和N为预定义的大素数和生成元。
  * 4. 将salt和verifier,I(用户名等可以识别用户的就行)发送给后端进行存储。
+ * 注意：模幂运算在Web Worker中执行，避免阻塞主线程
  */
 
-// RFC 5054 2048-bit group (hex)
 const RFC5054_N_HEX = 'EEAF0AB9ADB38DD69C33F80AFA8FC5E86072618775FF3C0B9EA2314C9C256576D674DF7496EA81D3383B4813D692C6E0E0D5D8E250B98BE48E495C1D6089DAD15DC7D7B46154D6B6CE8EF4AD69B15D4982559B297BCF1885C529F566660E57EC68EDBC3C05726CC02FD4CBF4976EAA9AFD5138FE8376435B9FC61D2FC0EB06E3';
-// generator, small integer
 const RFC5054_g = 2n;
 
 /**
@@ -28,12 +29,12 @@ async function computeHashedPassword(
     iterations: number = 600000, // 迭代次数
     keyLength: number = 64, // 生成密钥长度
     hash: string = 'SHA-512' // 哈希算法
-): Promise<string>{
+): Promise<string> {
     // 盐十六进制转换成Uint8Array
     const saltBytes = new Uint8Array(salt.match(/.{2}/g)!.map(byte => parseInt(byte, 16)));
 
     // 密码转换成utf-8
-    const encoder = new TextEncoder(); 
+    const encoder = new TextEncoder();
     const passwordBytes = encoder.encode(password);
 
     const keyMaterial = await window.crypto.subtle.importKey(
@@ -68,11 +69,12 @@ async function computeHashedPassword(
  * @param gBigInt RFC5054_g
  * @returns 
  */
-async function computerVerifier(xHex: string, nHex: string = RFC5054_N_HEX, gBigInt: bigint = RFC5054_g): Promise<string> { 
+async function computerVerifier(xHex: string, nHex: string = RFC5054_N_HEX, gBigInt: bigint = RFC5054_g): Promise<string> {
     const xBigInt = BigInt('0x' + xHex);
     const nBigInt = BigInt('0x' + nHex);
-    
-    const v = await modPow(gBigInt, xBigInt, nBigInt);
+
+    const workerPool = getWorkerPool();
+    const v = await workerPool.modPow(gBigInt, xBigInt, nBigInt);
     let vHex = v.toString(16);
 
     return vHex;
@@ -94,20 +96,12 @@ function generateSalt(length: number = 16) {
  * @param base 原始数
  * @param exponent 指数
  * @param modulus 模数
- * @returns 
+ * @returns Promise<bigint>
+ * @deprecated 使用getWorkerPool().modPow()替代
  */
-function modPow(base: bigint, exponent: bigint, modulus: bigint): Promise<bigint> { 
-    if (modulus === 1n) return Promise.resolve(0n);
-    let result = 1n;
-    base = base % modulus;
-    while (exponent > 0n) { 
-        if (exponent % 2n === 1n) { // 如果 exponent 是奇数
-            result = (result * base) % modulus;
-        }
-        exponent = exponent >> 1n; // 除以2
-        base = (base * base) % modulus;
-    }
-    return Promise.resolve(result);
+async function modPow(base: bigint, exponent: bigint, modulus: bigint): Promise<bigint> {
+    const workerPool = getWorkerPool();
+    return workerPool.modPow(base, exponent, modulus);
 }
 
 /**
@@ -115,7 +109,7 @@ function modPow(base: bigint, exponent: bigint, modulus: bigint): Promise<bigint
  * @param password 用户密码 
  * @returns 盐和验证器
  */
-async function returnVerifierAndSalt(password: string): Promise<{ salt: string, verifier: string }> { 
+async function returnVerifierAndSalt(password: string): Promise<{ salt: string, verifier: string }> {
     const salt = generateSalt(16); // 16字节盐
 
     const xHex = await computeHashedPassword(salt, password);
@@ -131,5 +125,6 @@ export {
     computerVerifier, // 计算验证器
     modPow, // 模幂运算
     returnVerifierAndSalt, // 返回盐和验证器
-    RFC5054_N_HEX
+    RFC5054_N_HEX,
+    destroyWorkerPool
 }
