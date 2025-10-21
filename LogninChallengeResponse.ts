@@ -1,4 +1,5 @@
-import { modPow, RFC5054_N_HEX, computeHashedPassword } from './RegisterChallengeResponse';
+import { RFC5054_N_HEX, computeHashedPassword } from './RegisterChallengeResponse';
+import { getWorkerPool } from './cryptoWorkerPool';
 
 /**
  * 计算SHA-512哈希
@@ -44,8 +45,9 @@ async function generateClientEphemeral(
     const a = BigInt('0x' + aHex);
     const N = BigInt('0x' + NHex);
 
+    const workerPool = getWorkerPool();
     // 计算 A = g^a mod N
-    const A = await modPow(g, a, N);
+    const A = await workerPool.modPow(g, a, N);
 
     // 转回十六进制
     const AHex = A.toString(16);
@@ -114,8 +116,9 @@ async function computeClientSessionKey(
     const xHex = await computeHashedPassword(s, password);
     const x = BigInt('0x' + xHex);
 
+    const workerPool = getWorkerPool();
     // v = g^x mod N (用于k*v)
-    const v = await modPow(g, x, N);
+    const v = await workerPool.modPow(g, x, N);
 
     // B - k·v mod N
     let B_bn = BigInt('0x' + B);
@@ -131,7 +134,7 @@ async function computeClientSessionKey(
     const exponent = (a_bn + u * x) % (N - 1n);
 
     // S= (B- k*v)^(a + u*x) mod N
-    const S = await modPow(B_minus_kv, exponent, N);
+    const S = await workerPool.modPow(B_minus_kv, exponent, N);
 
     // 计算K = H(S)
     const SBytes = bigIntToUint8Array(S);
